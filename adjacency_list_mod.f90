@@ -11,7 +11,7 @@
 module adjacency_list_mod
   implicit none
   private
-  public :: build_adjacency_list, read_edge_list, print_adjacency_list
+  public :: build_adjacency_list, read_edge_list, write_edge_list, print_adjacency_list
 
 contains
 
@@ -100,6 +100,25 @@ contains
       V = 0
     end if
   end subroutine read_edge_list
+
+  !---------------------------------------------------------------------------
+  ! エッジリストをファイルへ書き出す (Mathematica 等での検算・再利用向け)
+  !   書式: 1行に2整数 "u w" (read_edge_list と互換、Mathematica では Import[file, "Table"])
+  !---------------------------------------------------------------------------
+  subroutine write_edge_list(filename, E, edge_list)
+    character(len=*), intent(in) :: filename
+    integer, intent(in) :: E
+    integer, intent(in) :: edge_list(2, E)
+    integer :: unit, ios, k
+
+    open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
+    if (ios /= 0) stop 'write_edge_list: ファイルを作成できません'
+
+    do k = 1, E
+      write(unit, '(i0,1x,i0)') edge_list(1, k), edge_list(2, k)
+    end do
+    close(unit)
+  end subroutine write_edge_list
 
   !---------------------------------------------------------------------------
   subroutine print_adjacency_list(adj_list, nmax)
