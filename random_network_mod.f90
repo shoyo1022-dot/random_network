@@ -1,18 +1,20 @@
 !===============================================================================
 ! random_network_mod.f90
-!   次数の上限つきランダムネットワーク (単純無向グラフ) を生成するモジュール
+!   次数の上限つきランダムネットワーク・立方格子 (単純無向グラフ) の生成および
+!   リンク入れ替え (Double-Edge Swap / 切断・再接続型リワイヤリング) モジュール
 !
-!   手順:
-!     1. 初期グラフ生成:
-!        次数が max_deg 未満の頂点集合からランダムにペア (u, w) を選び、
-!        自己ループ・多重辺を避けて E_target 本の辺を張る。
-!        (正則グラフ付近で終盤に詰まった場合は辺の組み替え挿入で補完)
-!     2. 辺の入れ替え (Double-Edge Swap / 2-switch) によるランダム化:
-!        自己ループや多重辺を除外する初期生成過程で生じ得る僅かな偏りを
-!        取り除くため、各頂点の次数を保ったまま 2 本の辺 (u,v), (x,y) を
-!        ランダムに選び、(u,y), (x,v) へ入れ替える操作を十分に多く行う。
-!        (McKay & Wormald (1990) の厳密な重み付き棄却補正の代わりに、
-!         マルコフ連鎖的な辺の入れ替えで一様分布へ近づける実用的手法)
+!   主な機能:
+!     1. make_random_network:
+!        次数上限つきランダム単純グラフの生成 + Double-Edge Swap によるランダム化
+!     2. make_cubic_lattice:
+!        3次元立方格子 (Lx x Ly x Lz, 周期境界条件 / 開放境界条件) の生成
+!     3. rewire_cut_and_reconnect:
+!        リンクを切断してから片端を維持して別頂点へ再接続 (Watts-Strogatz 型)。
+!        元の最大次数 (または指定された max_deg) を超えない単純グラフを維持する。
+!     4. rewire_double_edge_swap:
+!        2本の辺を入れ替える次数保存ランダム化 (2-switch)
+!     5. verify_simple_graph:
+!        単純無向グラフ性・次数上限の検証
 !
 !   メモリ計算量: O(V * max_deg + E) の疎構造 (V=10000 以上でも省メモリ・高速)
 !===============================================================================
@@ -20,7 +22,8 @@ module random_network_mod
   use iso_fortran_env, only: int64, real64
   implicit none
   private
-  public :: make_random_network, rewire_double_edge_swap, verify_simple_graph
+  public :: make_random_network, make_cubic_lattice, &
+            rewire_cut_and_reconnect, rewire_double_edge_swap, verify_simple_graph
 
   integer(int64), parameter :: DEFAULT_SWAP_FACTOR = 100_int64
 
@@ -148,6 +151,515 @@ contains
     end if
     if (present(accepted_swaps)) accepted_swaps = acc_swaps
   end subroutine make_random_network
+
+  !-----------------------------------------------------------------------------
+  ! 3次元立方格子 (Lx x Ly x Lz) の単純無向グラフを生成する
+  !   Lx, Ly, Lz : 各軸方向の格子点数 (>= 1, V = Lx*Ly*Lz >= 2)
+  !   periodic   : .true. で周期境界条件, .false. で開放境界条件
+  !                (単純グラフ保証のため、軸長 L=2 の周期方向は多重辺を作らず1本のみ接続)
+  !   V          : 頂点数 (= Lx * Ly * Lz)
+  !   E          : 辺数
+  !   edge_list  : (2, E) のエッジリスト (頂点番号は 1 + x + Lx*(y + Ly*z))
+  !   max_deg    : (任意) この格子の最大次数 (Lx,Ly,Lz >= 3 なら 6)
+  !   bond_prob  : (任意) 各辺を残す確率 (0.0 <= bond_prob <= 1.0, 既定 1.0)
+  !   seed       : (任意) bond_prob < 1.0 のときに使う乱数シード
+  !-----------------------------------------------------------------------------
+  subroutine make_cubic_lattice(Lx, Ly, Lz, periodic, V, E, edge_list, max_deg, bond_prob, seed)
+    integer, intent(in) :: Lx, Ly, Lz
+    logical, intent(in) :: periodic
+    integer, intent(out) :: V, E
+    integer, allocatable, intent(out) :: edge_list(:, :)
+    integer, intent(out), optional :: max_deg
+    real(real64), intent(in), optional :: bond_prob
+    integer, intent(in), optional :: seed
+
+    integer :: ex_line, ey_line, ez_line
+    integer :: x, y, z, u, w, k, E_full, E_kept
+    integer, allocatable :: kept_edges(:, :)
+    real(real64) :: bp, r1
+
+    if (Lx < 1 .or. Ly < 1 .or. Lz < 1) then
+      stop 'make_cubic_lattice: Lx, Ly, Lz must be >= 1'
+    end if
+    V = Lx * Ly * Lz
+    if (V < 2) then
+      stop 'make_cubic_lattice: total vertices V = Lx*Ly*Lz must be >= 2'
+    end if
+
+    if (Lx <= 1) then
+      ex_line = 0
+    else if (periodic .and. Lx >= 3) then
+      ex_line = Lx
+    else
+      ex_line = Lx - 1
+    end if
+
+    if (Ly <= 1) then
+      ey_line = 0
+    else if (periodic .and. Ly >= 3) then
+      ey_line = Ly
+    else
+      ey_line = Ly - 1
+    end if
+
+    if (Lz <= 1) then
+      ez_line = 0
+    else if (periodic .and. Lz >= 3) then
+      ez_line = Lz
+    else
+      ez_line = Lz - 1
+    end if
+
+    E = ex_line * Ly * Lz + Lx * ey_line * Lz + Lx * Ly * ez_line
+    allocate(edge_list(2, E))
+
+    k = 0
+    do z = 0, Lz - 1
+      do y = 0, Ly - 1
+        do x = 0, Lx - 1
+          u = 1 + x + Lx * (y + Ly * z)
+
+          ! +x 方向
+          if (x < ex_line) then
+            w = 1 + mod(x + 1, Lx) + Lx * (y + Ly * z)
+            k = k + 1
+            edge_list(1, k) = u
+            edge_list(2, k) = w
+          end if
+
+          ! +y 方向
+          if (y < ey_line) then
+            w = 1 + x + Lx * (mod(y + 1, Ly) + Ly * z)
+            k = k + 1
+            edge_list(1, k) = u
+            edge_list(2, k) = w
+          end if
+
+          ! +z 方向
+          if (z < ez_line) then
+            w = 1 + x + Lx * (y + Ly * mod(z + 1, Lz))
+            k = k + 1
+            edge_list(1, k) = u
+            edge_list(2, k) = w
+          end if
+        end do
+      end do
+    end do
+
+    bp = 1.0_real64
+    if (present(bond_prob)) bp = bond_prob
+    if (bp < 0.0_real64 .or. bp > 1.0_real64) then
+      stop 'make_cubic_lattice: bond_prob must be in [0, 1]'
+    end if
+
+    if (k /= E) stop 'make_cubic_lattice: internal edge count mismatch'
+
+    if (bp < 1.0_real64) then
+      if (present(seed)) call init_rng(seed)
+      E_full = E
+      allocate(kept_edges(2, E_full))
+      E_kept = 0
+      if (bp > 0.0_real64) then
+        do k = 1, E_full
+          call random_number(r1)
+          if (r1 < bp) then
+            E_kept = E_kept + 1
+            kept_edges(1, E_kept) = edge_list(1, k)
+            kept_edges(2, E_kept) = edge_list(2, k)
+          end if
+        end do
+      end if
+      deallocate(edge_list)
+      E = E_kept
+      allocate(edge_list(2, E))
+      if (E > 0) edge_list = kept_edges(:, 1:E)
+      deallocate(kept_edges)
+    end if
+
+    if (present(max_deg)) then
+      max_deg = min(2, Lx - 1) + min(2, Ly - 1) + min(2, Lz - 1)
+    end if
+  end subroutine make_cubic_lattice
+
+  !-----------------------------------------------------------------------------
+  ! リンクを切断してから別の頂点へ再接続する (片端維持 / Watts-Strogatz 型)
+  !   手順:
+  !     Phase 1 (切断):
+  !       rewire_prob (各辺を独立に確率 p で選択) または n_rewire (一様ランダムに指定本数を選択)
+  !       により選んだ辺 (u, v) をグラフから切断する。片方の端点 u を維持し、もう片方 v を解放する。
+  !     Phase 2 (再接続):
+  !       各維持端点 u について、自己ループ・多重辺・元の相手 v を避けつつ、
+  !       最大次数上限 cap_deg (既定: 元の最大次数) を超えない別の頂点 w を選んで (u, w) を接続する。
+  !       ※ 維持端点 u の将来の接続枠を reserved(u) で予約することで、周期境界の立方格子のような
+  !          全頂点が最大次数で飽和した正則グラフでも、2本以上切断すれば最大次数を超えずに再接続できる。
+  !
+  !   V              : 頂点数
+  !   E              : 辺数
+  !   edge_list      : (2, E) 入力かつ書き換え後のエッジリスト
+  !   rewire_prob    : (任意) 各辺を切断・再接続する確率 p (0.0 <= p <= 1.0)
+  !   seed           : (任意) 乱数シード (省略時は現在の乱数状態を使用)
+  !   max_deg        : (任意) 再接続時の最大次数上限 (省略時は元の最大次数を維持)
+  !   n_rewire       : (任意) 切断・再接続する本数の直接指定 (>= 0 で rewire_prob より優先)
+  !   attempted_cuts : (任意) 実際に切断対象に選ばれた辺数
+  !   rewired_edges  : (任意) 元の接続先とは異なる頂点へ再接続できた辺数
+  !-----------------------------------------------------------------------------
+  subroutine rewire_cut_and_reconnect(V, E, edge_list, rewire_prob, seed, &
+                                      max_deg, n_rewire, attempted_cuts, rewired_edges)
+    integer, intent(in) :: V, E
+    integer, intent(inout) :: edge_list(2, E)
+    real(real64), intent(in), optional :: rewire_prob
+    integer, intent(in), optional :: seed
+    integer, intent(in), optional :: max_deg
+    integer, intent(in), optional :: n_rewire
+    integer, intent(out), optional :: attempted_cuts
+    integer, intent(out), optional :: rewired_edges
+
+    integer, allocatable :: deg(:), nbr(:, :), reserved(:), avail(:), pos_avail(:)
+    integer, allocatable :: cut_idx(:), anchor_u(:), old_v(:), perm(:), reconn_edges(:)
+    logical, allocatable :: is_active(:), selected(:)
+    integer :: k, i, j, m, u, v_old, w, x, y, ej, uj, wj, e_idx, e_act
+    integer :: orig_max_deg, cap_deg, n_cut, n_avail, n_reconn, n_rewired
+    integer :: max_probes, probe, start_idx, start_j, idx_a, idx_j, tmp_i
+    real(real64) :: p, r1
+    logical :: use_count, connected
+
+    if (present(seed)) call init_rng(seed)
+    if (present(attempted_cuts)) attempted_cuts = 0
+    if (present(rewired_edges)) rewired_edges = 0
+
+    if (V < 2 .or. E <= 0) return
+
+    use_count = .false.
+    if (present(n_rewire)) then
+      if (n_rewire >= 0) use_count = .true.
+    end if
+
+    if (.not. use_count) then
+      p = 0.0_real64
+      if (present(rewire_prob)) p = rewire_prob
+      if (p < 0.0_real64 .or. p > 1.0_real64) then
+        stop 'rewire_cut_and_reconnect: rewire_prob must be in [0, 1]'
+      end if
+      if (p <= 0.0_real64) return
+    else
+      if (n_rewire == 0) return
+    end if
+
+    ! 現在の次数と最大次数を取得
+    allocate(deg(V))
+    deg = 0
+    do k = 1, E
+      u = edge_list(1, k)
+      w = edge_list(2, k)
+      if (u < 1 .or. u > V .or. w < 1 .or. w > V) then
+        stop 'rewire_cut_and_reconnect: vertex index out of range'
+      end if
+      deg(u) = deg(u) + 1
+      deg(w) = deg(w) + 1
+    end do
+    orig_max_deg = maxval(deg)
+
+    if (present(max_deg)) then
+      if (max_deg < orig_max_deg) then
+        stop 'rewire_cut_and_reconnect: max_deg is smaller than existing max degree'
+      end if
+      cap_deg = min(max_deg, V - 1)
+    else
+      cap_deg = min(orig_max_deg, V - 1)
+    end if
+    if (cap_deg <= 0) return
+
+    ! 隣接構造を構築
+    allocate(nbr(V, cap_deg))
+    deg = 0
+    nbr = 0
+    do k = 1, E
+      u = edge_list(1, k)
+      w = edge_list(2, k)
+      deg(u) = deg(u) + 1
+      nbr(u, deg(u)) = w
+      deg(w) = deg(w) + 1
+      nbr(w, deg(w)) = u
+    end do
+
+    ! 切断する辺を選択
+    if (use_count) then
+      n_cut = min(n_rewire, E)
+      allocate(perm(E), cut_idx(n_cut))
+      do k = 1, E
+        perm(k) = k
+      end do
+      do i = 1, n_cut
+        call random_number(r1)
+        j = i + rand_int_from_real(r1, E - i + 1) - 1
+        tmp_i = perm(i)
+        perm(i) = perm(j)
+        perm(j) = tmp_i
+        cut_idx(i) = perm(i)
+      end do
+      deallocate(perm)
+    else
+      allocate(selected(E))
+      selected = .false.
+      n_cut = 0
+      do k = 1, E
+        call random_number(r1)
+        if (r1 < p) then
+          selected(k) = .true.
+          n_cut = n_cut + 1
+        end if
+      end do
+      if (n_cut == 0) then
+        deallocate(selected)
+        return
+      end if
+      allocate(cut_idx(n_cut))
+      i = 0
+      do k = 1, E
+        if (selected(k)) then
+          i = i + 1
+          cut_idx(i) = k
+        end if
+      end do
+      deallocate(selected)
+      ! 再接続順序の偏りを防ぐためシャッフル
+      do i = n_cut, 2, -1
+        call random_number(r1)
+        j = rand_int_from_real(r1, i)
+        tmp_i = cut_idx(i)
+        cut_idx(i) = cut_idx(j)
+        cut_idx(j) = tmp_i
+      end do
+    end if
+
+    if (present(attempted_cuts)) attempted_cuts = n_cut
+
+    !---------------------------------------------------------------------------
+    ! Phase 1: 選択したリンクをすべて切断し、維持する片端を予約する
+    !---------------------------------------------------------------------------
+    allocate(anchor_u(n_cut), old_v(n_cut), reconn_edges(n_cut))
+    allocate(reserved(V), avail(V), pos_avail(V), is_active(E))
+    reserved = 0
+    avail = 0
+    pos_avail = 0
+    is_active = .true.
+
+    do i = 1, n_cut
+      e_idx = cut_idx(i)
+      call random_number(r1)
+      if (r1 < 0.5_real64) then
+        u     = edge_list(1, e_idx)
+        v_old = edge_list(2, e_idx)
+      else
+        u     = edge_list(2, e_idx)
+        v_old = edge_list(1, e_idx)
+      end if
+      anchor_u(i) = u
+      old_v(i)    = v_old
+
+      ! リンク (u, v_old) をグラフから切断
+      call remove_neighbor(u, v_old, deg, nbr)
+      call remove_neighbor(v_old, u, deg, nbr)
+      is_active(e_idx) = .false.
+      reserved(u) = reserved(u) + 1
+    end do
+
+    ! 再接続先の候補 (deg(x) + reserved(x) < cap_deg を満たす頂点集合) を構築
+    n_avail = 0
+    do x = 1, V
+      if (deg(x) + reserved(x) < cap_deg) then
+        n_avail = n_avail + 1
+        avail(n_avail) = x
+        pos_avail(x) = n_avail
+      end if
+    end do
+
+    !---------------------------------------------------------------------------
+    ! Phase 2: 切断した各リンクの維持端点 u を別の頂点 w へ再接続する
+    !---------------------------------------------------------------------------
+    n_reconn = 0
+    n_rewired = 0
+
+    do i = 1, n_cut
+      e_idx = cut_idx(i)
+      u     = anchor_u(i)
+      v_old = old_v(i)
+      connected = .false.
+
+      ! (1) 候補集合 avail からランダムに新しい接続先 w を探索
+      if (n_avail > 0) then
+        w = 0
+        max_probes = min(n_avail, 32)
+        do probe = 1, max_probes
+          call random_number(r1)
+          idx_a = rand_int_from_real(r1, n_avail)
+          x = avail(idx_a)
+          if (x /= u .and. x /= v_old) then
+            if (.not. has_edge(u, x, deg, nbr)) then
+              w = x
+              exit
+            end if
+          end if
+        end do
+
+        ! ランダム探索で見つからない場合は avail を全走査
+        if (w == 0) then
+          call random_number(r1)
+          start_idx = rand_int_from_real(r1, n_avail)
+          do m = 0, n_avail - 1
+            idx_a = mod(start_idx - 1 + m, n_avail) + 1
+            x = avail(idx_a)
+            if (x /= u .and. x /= v_old) then
+              if (.not. has_edge(u, x, deg, nbr)) then
+                w = x
+                exit
+              end if
+            end if
+          end do
+        end if
+
+        if (w > 0) then
+          deg(u) = deg(u) + 1; nbr(u, deg(u)) = w
+          deg(w) = deg(w) + 1; nbr(w, deg(w)) = u
+          reserved(u) = reserved(u) - 1
+          edge_list(1, e_idx) = u
+          edge_list(2, e_idx) = w
+          is_active(e_idx) = .true.
+          if (deg(w) + reserved(w) >= cap_deg) then
+            call remove_from_avail(w, avail, pos_avail, n_avail)
+          end if
+          n_reconn = n_reconn + 1
+          reconn_edges(n_reconn) = e_idx
+          n_rewired = n_rewired + 1
+          connected = .true.
+        end if
+      end if
+
+      ! (2) 終盤で残りの候補 w が u と隣接済等で直接繋げない場合:
+      !     このバッチ内で既に再接続済の辺 (uj, wj) と相手先を入れ替えて (uj, w) + (u, wj) へ接続
+      if (.not. connected .and. n_reconn > 0 .and. n_avail > 0) then
+        call random_number(r1)
+        start_idx = rand_int_from_real(r1, n_avail)
+        call random_number(r1)
+        start_j = rand_int_from_real(r1, n_reconn)
+
+        outer_reconn: do m = 0, n_avail - 1
+          w = avail(mod(start_idx - 1 + m, n_avail) + 1)
+          do j = 0, n_reconn - 1
+            idx_j = mod(start_j - 1 + j, n_reconn) + 1
+            ej = reconn_edges(idx_j)
+            uj = edge_list(1, ej)
+            wj = edge_list(2, ej)
+            if (w == uj .or. wj == u .or. wj == v_old) cycle
+            if (has_edge(uj, w, deg, nbr)) cycle
+            if (has_edge(u, wj, deg, nbr)) cycle
+
+            call replace_neighbor(uj, wj, w, deg, nbr)
+            call replace_neighbor(wj, uj, u, deg, nbr)
+            deg(w) = deg(w) + 1; nbr(w, deg(w)) = uj
+            deg(u) = deg(u) + 1; nbr(u, deg(u)) = wj
+            reserved(u) = reserved(u) - 1
+            edge_list(2, ej) = w
+            edge_list(1, e_idx) = u
+            edge_list(2, e_idx) = wj
+            is_active(e_idx) = .true.
+            if (deg(w) + reserved(w) >= cap_deg) then
+              call remove_from_avail(w, avail, pos_avail, n_avail)
+            end if
+            n_reconn = n_reconn + 1
+            reconn_edges(n_reconn) = e_idx
+            n_rewired = n_rewired + 1
+            connected = .true.
+            exit outer_reconn
+          end do
+        end do outer_reconn
+      end if
+
+      ! (3) フォールバック1: 正則グラフで切断本数が1本のみ等の場合、元の辺 (u, v_old) を復元
+      if (.not. connected) then
+        if (deg(v_old) + reserved(v_old) < cap_deg) then
+          if (.not. has_edge(u, v_old, deg, nbr)) then
+            deg(u) = deg(u) + 1; nbr(u, deg(u)) = v_old
+            deg(v_old) = deg(v_old) + 1; nbr(v_old, deg(v_old)) = u
+            reserved(u) = reserved(u) - 1
+            edge_list(1, e_idx) = u
+            edge_list(2, e_idx) = v_old
+            is_active(e_idx) = .true.
+            if (deg(v_old) + reserved(v_old) >= cap_deg) then
+              call remove_from_avail(v_old, avail, pos_avail, n_avail)
+            end if
+            connected = .true.
+          end if
+        end if
+      end if
+
+      ! (4) フォールバック2: 既存の有効辺 (x, y) を組み替えて辺数 E を必ず保存
+      if (.not. connected .and. n_avail > 0) then
+        call random_number(r1)
+        start_idx = rand_int_from_real(r1, n_avail)
+        call random_number(r1)
+        start_j = rand_int_from_real(r1, E)
+
+        outer_aug: do m = 0, n_avail - 1
+          w = avail(mod(start_idx - 1 + m, n_avail) + 1)
+          do j = 0, E - 1
+            e_act = mod(start_j - 1 + j, E) + 1
+            if (.not. is_active(e_act)) cycle
+            x = edge_list(1, e_act)
+            y = edge_list(2, e_act)
+
+            if (x /= u .and. y /= w) then
+              if (.not. has_edge(u, x, deg, nbr) .and. .not. has_edge(w, y, deg, nbr)) then
+                call replace_neighbor(x, y, u, deg, nbr)
+                call replace_neighbor(y, x, w, deg, nbr)
+                deg(u) = deg(u) + 1; nbr(u, deg(u)) = x
+                deg(w) = deg(w) + 1; nbr(w, deg(w)) = y
+                reserved(u) = reserved(u) - 1
+                edge_list(1, e_act) = w
+                edge_list(2, e_act) = y
+                edge_list(1, e_idx) = u
+                edge_list(2, e_idx) = x
+                is_active(e_idx) = .true.
+                if (deg(w) + reserved(w) >= cap_deg) then
+                  call remove_from_avail(w, avail, pos_avail, n_avail)
+                end if
+                n_rewired = n_rewired + 1
+                connected = .true.
+                exit outer_aug
+              end if
+            end if
+
+            if (y /= u .and. x /= w) then
+              if (.not. has_edge(u, y, deg, nbr) .and. .not. has_edge(w, x, deg, nbr)) then
+                call replace_neighbor(y, x, u, deg, nbr)
+                call replace_neighbor(x, y, w, deg, nbr)
+                deg(u) = deg(u) + 1; nbr(u, deg(u)) = y
+                deg(w) = deg(w) + 1; nbr(w, deg(w)) = x
+                reserved(u) = reserved(u) - 1
+                edge_list(1, e_act) = w
+                edge_list(2, e_act) = x
+                edge_list(1, e_idx) = u
+                edge_list(2, e_idx) = y
+                is_active(e_idx) = .true.
+                if (deg(w) + reserved(w) >= cap_deg) then
+                  call remove_from_avail(w, avail, pos_avail, n_avail)
+                end if
+                n_rewired = n_rewired + 1
+                connected = .true.
+                exit outer_aug
+              end if
+            end if
+          end do
+        end do outer_aug
+      end if
+
+      if (.not. connected) then
+        stop 'rewire_cut_and_reconnect: could not reconnect cut edge within max_deg'
+      end if
+    end do
+
+    if (present(rewired_edges)) rewired_edges = n_rewired
+  end subroutine rewire_cut_and_reconnect
 
   !-----------------------------------------------------------------------------
   ! 既存の単純グラフに対して辺の入れ替え (Double-Edge Swap) を単体実行する
@@ -329,6 +841,21 @@ contains
     end do
     stop 'replace_neighbor: internal consistency error'
   end subroutine replace_neighbor
+
+  subroutine remove_neighbor(u, target, deg, nbr)
+    integer, intent(in) :: u, target
+    integer, intent(inout) :: deg(:), nbr(:, :)
+    integer :: i
+    do i = 1, deg(u)
+      if (nbr(u, i) == target) then
+        nbr(u, i) = nbr(u, deg(u))
+        nbr(u, deg(u)) = 0
+        deg(u) = deg(u) - 1
+        return
+      end if
+    end do
+    stop 'remove_neighbor: internal consistency error'
+  end subroutine remove_neighbor
 
   subroutine remove_from_avail(v, avail, pos_avail, n_avail)
     integer, intent(in) :: v

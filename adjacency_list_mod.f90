@@ -11,7 +11,8 @@
 module adjacency_list_mod
   implicit none
   private
-  public :: build_adjacency_list, read_edge_list, write_edge_list, print_adjacency_list
+  public :: build_adjacency_list, read_edge_list, write_edge_list, &
+            print_adjacency_list, write_adjacency_list, sort_adjacency_list
 
 contains
 
@@ -121,15 +122,75 @@ contains
   end subroutine write_edge_list
 
   !---------------------------------------------------------------------------
+  ! 各頂点の隣接リストを昇順に整列する (見やすさ・前後比較向け)
+  !---------------------------------------------------------------------------
+  subroutine sort_adjacency_list(adj_list)
+    integer, intent(inout) :: adj_list(:, 0:)
+    integer :: i, d, gap, j, k, key, n
+
+    n = size(adj_list, 1)
+    do i = 1, n
+      d = adj_list(i, 0)
+      if (d <= 1) cycle
+      gap = d / 2
+      do while (gap > 0)
+        do j = gap + 1, d
+          key = adj_list(i, j)
+          k = j
+          do while (k > gap)
+            if (adj_list(i, k - gap) <= key) exit
+            adj_list(i, k) = adj_list(i, k - gap)
+            k = k - gap
+          end do
+          adj_list(i, k) = key
+        end do
+        gap = gap / 2
+      end do
+    end do
+  end subroutine sort_adjacency_list
+
+  !---------------------------------------------------------------------------
+  ! 隣接リストをファイルへ書き出す
+  !   書式: "vertex i (deg=d): n1 n2 ..." (print_adjacency_list と同一形式)
+  !---------------------------------------------------------------------------
+  subroutine write_adjacency_list(filename, adj_list, nmax)
+    character(len=*), intent(in) :: filename
+    integer, intent(in) :: adj_list(:, 0:)
+    integer, intent(in), optional :: nmax
+    integer :: unit, ios, i, n, d
+
+    open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
+    if (ios /= 0) stop 'write_adjacency_list: ファイルを作成できません'
+
+    n = size(adj_list, 1)
+    if (present(nmax)) n = min(n, max(0, nmax))
+    do i = 1, n
+      d = adj_list(i, 0)
+      if (d > 0) then
+        write(unit, '(a,i0,a,i0,a)', advance='no') 'vertex ', i, ' (deg=', d, '): '
+        write(unit, '(*(i0,1x))') adj_list(i, 1:d)
+      else
+        write(unit, '(a,i0,a)') 'vertex ', i, ' (deg=0):'
+      end if
+    end do
+    close(unit)
+  end subroutine write_adjacency_list
+
+  !---------------------------------------------------------------------------
   subroutine print_adjacency_list(adj_list, nmax)
     integer, intent(in) :: adj_list(:, 0:)
     integer, intent(in), optional :: nmax   ! 表示する頂点数の上限
-    integer :: i, n
+    integer :: i, n, d
     n = size(adj_list, 1)
-    if (present(nmax)) n = min(n, nmax)
+    if (present(nmax)) n = min(n, max(0, nmax))
     do i = 1, n
-      write(*, '(a,i0,a,i0,a)', advance='no') 'vertex ', i, ' (deg=', adj_list(i,0), '): '
-      write(*, '(*(i0,1x))') adj_list(i, 1:adj_list(i,0))
+      d = adj_list(i, 0)
+      if (d > 0) then
+        write(*, '(a,i0,a,i0,a)', advance='no') 'vertex ', i, ' (deg=', d, '): '
+        write(*, '(*(i0,1x))') adj_list(i, 1:d)
+      else
+        write(*, '(a,i0,a)') 'vertex ', i, ' (deg=0):'
+      end if
     end do
   end subroutine print_adjacency_list
 
