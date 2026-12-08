@@ -30,7 +30,8 @@ program run_random
   use adjacency_list_mod,  only: build_adjacency_list, write_edge_list, &
                                  print_adjacency_list, write_adjacency_list, sort_adjacency_list
   use random_network_mod,  only: make_random_network, make_cubic_lattice, &
-                                 rewire_cut_and_reconnect, verify_simple_graph
+                                 rewire_cut_and_reconnect, verify_simple_graph, &
+                                 count_connected_components
   implicit none
 
   integer, parameter :: DEFAULT_PREVIEW_MAX_V = 10
@@ -39,16 +40,17 @@ program run_random
   character(len=32)  :: graph_type, bc_mode
   character(len=256) :: arg, val, edge_out, adj_out, err_msg
   integer :: V, E_target, max_deg, orig_max_deg, rewire_max_deg, rewire_cap_deg
-  integer :: verify_max_deg, dist_max_deg, seed, rewire_seed, E, d
+  integer :: verify_max_deg, dist_max_deg, seed, rewire_seed, E, d, n_components
   integer :: Lx, Ly, Lz, print_adj_n, n_rewire, attempted_cuts, rewired_edges
   integer :: nargs, i, ios
   integer(int64) :: n_swaps_req, n_swaps_used, accepted_swaps
   integer(int64) :: t0, t1, t2, t3, clk_rate
   integer(int64) :: sparse_bytes, laplacian_bytes
   integer, allocatable :: edge_list(:, :), adj_list(:, :)
-  real(real64) :: rewire_prob, bond_prob, t_gen, t_rewire, t_adj, acc_rate, avg_deg
-  logical :: periodic, is_valid, e_given, rewire_active, rewire_seed_given
+  real(real64) :: rewire_prob, rewire_sigma, bond_prob, t_gen, t_rewire, t_adj, acc_rate, avg_deg
+  logical :: periodic, is_valid, is_connected, e_given, rewire_active, rewire_seed_given
   logical :: print_adj_given, print_before, use_legacy_positional
+  logical :: edge_out_given, adj_out_given, is_planar_lattice
 
   ! 既定値
   graph_type        = 'random'
@@ -63,6 +65,7 @@ program run_random
   n_swaps_req       = -1_int64
   bond_prob         = 1.0_real64
   rewire_prob       = 0.0_real64
+  rewire_sigma      = 2.0_real64
   n_rewire          = -1
   rewire_max_deg    = -1
   rewire_active     = .false.
@@ -72,6 +75,8 @@ program run_random
   print_before      = .false.
   edge_out          = 'edge_list.txt'
   adj_out           = 'adjacency_list.txt'
+  edge_out_given    = .false.
+  adj_out_given     = .false.
   e_given           = .false.
   call system_clock(count=seed)
   rewire_seed       = seed
@@ -112,8 +117,10 @@ program run_random
     end if
     if (nargs >= 6) then
       call get_command_argument(6, edge_out)
+      edge_out_given = .true.
       if (trim(edge_out) == 'none' .or. trim(edge_out) == '-') then
         adj_out = 'none'
+        adj_out_given = .true.
       end if
     end if
   else
@@ -209,6 +216,12 @@ program run_random
         if (ios /= 0 .or. rewire_max_deg < 0) then
           stop 'Error: --rewire-max-deg must be an integer >= 0'
         end if
+      case ('--rewire-sigma')
+        call require_arg(i, nargs, '--rewire-sigma', val)
+        read(val, *, iostat=ios) rewire_sigma
+        if (ios /= 0 .or. rewire_sigma < 0.0_real64) then
+          stop 'Error: --rewire-sigma must be a real number >= 0.0 (0: uniform)'
+        end if
       case ('--print-adj')
         call require_arg(i, nargs, '--print-adj', val)
         print_adj_given = .true.
@@ -226,8 +239,10 @@ program run_random
         print_before = .true.
       case ('--edge-out')
         call require_arg(i, nargs, '--edge-out', edge_out)
+        edge_out_given = .true.
       case ('--adj-out')
         call require_arg(i, nargs, '--adj-out', adj_out)
+        adj_out_given = .true.
       case default
         write(*, '(a,a)') 'Unknown option: ', trim(arg)
         call print_usage()
@@ -235,6 +250,14 @@ program run_random
       end select
       i = i + 1
     end do
+  end if
+
+  ! 出力ファイル名が未指定の場合、2D平面格子なら *_2D.txt を既定にする
+  is_planar_lattice = (trim(graph_type) == 'cubic') .and. &
+                      (count([Lx > 1, Ly > 1, Lz > 1]) == 2)
+  if (is_planar_lattice) then
+    if (.not. edge_out_given) edge_out = 'edge_list_2D.txt'
+    if (.not. adj_out_given)  adj_out  = 'adjacency_list_2D.txt'
   end if
 
   if (.not. rewire_seed_given) then
@@ -308,14 +331,32 @@ program run_random
     rewire_cap_deg = orig_max_deg
   end if
   if (rewire_active) then
-    if (n_rewire >= 0) then
-      call rewire_cut_and_reconnect(V, E, edge_list, seed=rewire_seed, &
-                                    max_deg=rewire_cap_deg, n_rewire=n_rewire, &
-                                    attempted_cuts=attempted_cuts, rewired_edges=rewired_edges)
+    if (trim(graph_type) == 'cubic') then
+      if (n_rewire >= 0) then
+        call rewire_cut_and_reconnect(V, E, edge_list, seed=rewire_seed, &
+                                      max_deg=rewire_cap_deg, n_rewire=n_rewire, &
+                                      attempted_cuts=attempted_cuts, rewired_edges=rewired_edges, &
+                                      no_isolated=.true., ensure_connected=.true., &
+                                      sigma=rewire_sigma, Lx=Lx, Ly=Ly, Lz=Lz, periodic=periodic)
+      else
+        call rewire_cut_and_reconnect(V, E, edge_list, rewire_prob=rewire_prob, seed=rewire_seed, &
+                                      max_deg=rewire_cap_deg, &
+                                      attempted_cuts=attempted_cuts, rewired_edges=rewired_edges, &
+                                      no_isolated=.true., ensure_connected=.true., &
+                                      sigma=rewire_sigma, Lx=Lx, Ly=Ly, Lz=Lz, periodic=periodic)
+      end if
     else
-      call rewire_cut_and_reconnect(V, E, edge_list, rewire_prob=rewire_prob, seed=rewire_seed, &
-                                    max_deg=rewire_cap_deg, &
-                                    attempted_cuts=attempted_cuts, rewired_edges=rewired_edges)
+      if (n_rewire >= 0) then
+        call rewire_cut_and_reconnect(V, E, edge_list, seed=rewire_seed, &
+                                      max_deg=rewire_cap_deg, n_rewire=n_rewire, &
+                                      attempted_cuts=attempted_cuts, rewired_edges=rewired_edges, &
+                                      no_isolated=.true., ensure_connected=.true.)
+      else
+        call rewire_cut_and_reconnect(V, E, edge_list, rewire_prob=rewire_prob, seed=rewire_seed, &
+                                      max_deg=rewire_cap_deg, &
+                                      attempted_cuts=attempted_cuts, rewired_edges=rewired_edges, &
+                                      no_isolated=.true., ensure_connected=.true.)
+      end if
     end if
   end if
   call system_clock(count=t2)
@@ -338,6 +379,8 @@ program run_random
     verify_max_deg = orig_max_deg
   end if
   call verify_simple_graph(V, E, verify_max_deg, edge_list, is_valid, err_msg)
+  n_components = count_connected_components(V, E, edge_list)
+  is_connected = (n_components == 1)
 
   sparse_bytes    = int(size(edge_list, kind=int64) + size(adj_list, kind=int64), int64) * 4_int64
   laplacian_bytes = int(V, int64) * int(V, int64) * 8_int64
@@ -372,13 +415,29 @@ program run_random
 
   if (rewire_active) then
     if (n_rewire >= 0) then
-      write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
-        'cut-and-reconnect rewire: requested_n=', n_rewire, '  cut=', attempted_cuts, &
-        '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, '  rewire_seed=', rewire_seed
+      if (trim(graph_type) == 'cubic' .and. rewire_sigma > 0.0_real64) then
+        write(*, '(a,i0,a,i0,a,i0,a,i0,a,f0.3,a,i0)') &
+          'cut-and-reconnect rewire: requested_n=', n_rewire, '  cut=', attempted_cuts, &
+          '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, &
+          '  gaussian_sigma=', rewire_sigma, '  rewire_seed=', rewire_seed
+      else
+        write(*, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
+          'cut-and-reconnect rewire: requested_n=', n_rewire, '  cut=', attempted_cuts, &
+          '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, &
+          '  weight=uniform  rewire_seed=', rewire_seed
+      end if
     else
-      write(*, '(a,f0.3,a,i0,a,i0,a,i0,a,i0)') &
-        'cut-and-reconnect rewire: p=', rewire_prob, '  cut=', attempted_cuts, &
-        '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, '  rewire_seed=', rewire_seed
+      if (trim(graph_type) == 'cubic' .and. rewire_sigma > 0.0_real64) then
+        write(*, '(a,f0.3,a,i0,a,i0,a,i0,a,f0.3,a,i0)') &
+          'cut-and-reconnect rewire: p=', rewire_prob, '  cut=', attempted_cuts, &
+          '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, &
+          '  gaussian_sigma=', rewire_sigma, '  rewire_seed=', rewire_seed
+      else
+        write(*, '(a,f0.3,a,i0,a,i0,a,i0,a,i0)') &
+          'cut-and-reconnect rewire: p=', rewire_prob, '  cut=', attempted_cuts, &
+          '  rewired=', rewired_edges, '  max_deg_cap=', rewire_cap_deg, &
+          '  weight=uniform  rewire_seed=', rewire_seed
+      end if
     end if
     if (attempted_cuts == 1 .and. rewired_edges == 0 .and. &
         int(V, int64) * int(rewire_cap_deg, int64) == 2_int64 * int(E, int64)) then
@@ -387,8 +446,9 @@ program run_random
     end if
   end if
 
-  write(*, '(a,l1,a,a)') &
-    'simple graph check: valid=', is_valid, '  status=', trim(err_msg)
+  write(*, '(a,l1,a,a,a,l1,a,i0,a)') &
+    'simple graph check: valid=', is_valid, '  status=', trim(err_msg), &
+    '  connected=', is_connected, ' (components=', n_components, ')'
   write(*, '(a,f0.4,a,f0.4,a,f0.4,a)') &
     'time: generate=', t_gen, ' s,  rewire=', t_rewire, ' s,  build_adj=', t_adj, ' s'
   write(*, '(a,f0.3,a,f0.2,a,f0.3,a)') &
@@ -458,18 +518,19 @@ contains
     write(*, '(a)') '  --max-deg <int>         Maximum degree (default: 4)'
     write(*, '(a)') '  --swaps <int>           Initial double-edge swaps (-1: 100*E)'
     write(*, '(a)') ''
-    write(*, '(a)') 'Link rewiring options (cut link then reconnect one end elsewhere):'
+    write(*, '(a)') 'Link rewiring options (connected & no isolated vertices guaranteed):'
     write(*, '(a)') '  --rewire-p <real>       Rewire probability per link in [0, 1]'
     write(*, '(a)') '  --rewire-n <int>        Exact number of links to cut and reconnect'
     write(*, '(a)') '  --rewire-max-deg <int>  Max degree cap during rewiring (default: initial max_deg)'
+    write(*, '(a)') '  --rewire-sigma <real>   Gaussian distance width sigma for cubic (default: 2.0, 0: uniform)'
     write(*, '(a)') '  --rewire-seed <int>     Random seed for rewiring'
     write(*, '(a)') ''
     write(*, '(a)') 'Output & adjacency list options:'
     write(*, '(a)') '  --seed <int>            Random seed'
     write(*, '(a)') '  --print-adj <N|all|0>   Number of vertices to print (default: all if V<=30, else 10)'
     write(*, '(a)') '  --print-before          Also print adjacency list before rewiring'
-    write(*, '(a)') '  --adj-out <file|none>   Save adjacency list to file (default: adjacency_list.txt)'
-    write(*, '(a)') '  --edge-out <file|none>  Save edge list to file (default: edge_list.txt)'
+    write(*, '(a)') '  --adj-out <file|none>   Save adjacency list (default: adjacency_list.txt / adjacency_list_2D.txt)'
+    write(*, '(a)') '  --edge-out <file|none>  Save edge list (default: edge_list.txt / edge_list_2D.txt)'
   end subroutine print_usage
 
 end program run_random

@@ -8,9 +8,11 @@
 
 | ファイル | 役割 |
 |---|---|
-| `random_network_mod.f90` | ネットワーク生成（ランダム／立方格子／辺間引き）、リンク入れ替え（2種類）、単純グラフ検証モジュール |
+| `random_network_mod.f90` | ネットワーク生成（ランダム／立方格子／辺間引き）、リンク入れ替え（2種類）、単純グラフ・連結性検証モジュール |
 | `adjacency_list_mod.f90` | エッジリストから隣接リストの構築・ソート・表示・ファイル入出力モジュール |
+| `laplacian_mod.f90` | グラフラプラシアン行列（組合せ／正規化）の構築および LAPACK (`dsyev`) による固有値・固有ベクトル計算モジュール |
 | `run_random.f90` | コマンドライン引数を受け取り、生成・入れ替え・検証・出力を実行するメインプログラム |
+| `run_laplacian.f90` | エッジリストを読み込んでグラフラプラシアンの固有値・Fiedler ベクトルを計算・保存するメインプログラム |
 
 ---
 
@@ -83,11 +85,14 @@ Remove-Item *.o, *.mod, run_random.exe -ErrorAction SilentlyContinue
 
 ### 3.4 リンク入れ替え（リワイヤリング）用オプション
 
+※ リワイヤリング時は、**次数 1 の頂点側を固定端にして孤立頂点を作らない処理**と、**最終的な連結グラフ（連結成分数 1）の保証**が自動で行われます。
+
 | オプション | 意味 | 既定値 |
 |---|---|---|
 | `--rewire-p <小数>` | 各辺を確率 `p`（`0.0〜1.0`）で切断し別頂点へ再接続 | `0.0`（しない） |
 | `--rewire-n <整数>` | 切断・再接続する辺の**本数**を直接指定（`--rewire-p` より優先） | — |
 | `--rewire-max-deg <整数>` | 繋ぎ変え時の最大次数上限 | 初期グラフの最大次数 |
+| `--rewire-sigma <小数>` | `cubic` 時のガウス距離重み $\exp(-r^2/(2\sigma^2))$ の幅 $\sigma$（`0` で一様ランダム） | `2.0` |
 | `--rewire-seed <整数>` | 繋ぎ変え専用の乱数シード | `--seed` から自動設定 |
 
 ### 3.5 乱数・画面表示・ファイル出力オプション
@@ -97,8 +102,8 @@ Remove-Item *.o, *.mod, run_random.exe -ErrorAction SilentlyContinue
 | `--seed <整数>` | 乱数シード（同じ値で同一のネットワークを再現可能） | 現在時刻 |
 | `--print-adj <N\|all\|none>` | 画面に表示する隣接リストの頂点数（`0` も `none` と同じ） | `V <= 30` なら全頂点、それ以外は `10` |
 | `--print-before` | 繋ぎ変え**前**の隣接リストも画面に表示する | 表示しない |
-| `--edge-out <ファイル名\|none>` | エッジリストの保存先（`none` で保存しない） | `edge_list.txt` |
-| `--adj-out <ファイル名\|none>` | 隣接リストの保存先（`none` で保存しない） | `adjacency_list.txt` |
+| `--edge-out <ファイル名\|none>` | エッジリストの保存先（`none` で保存しない） | 3D/random: `edge_list.txt`、2D平面格子: `edge_list_2D.txt` |
+| `--adj-out <ファイル名\|none>` | 隣接リストの保存先（`none` で保存しない） | 3D/random: `adjacency_list.txt`、2D平面格子: `adjacency_list_2D.txt` |
 | `-h` / `--help` / `help` | 使い方の一覧を表示して終了 | — |
 
 ---
@@ -149,3 +154,33 @@ Remove-Item *.o, *.mod, run_random.exe -ErrorAction SilentlyContinue
    vertex 1 (deg=6): 2 3 4 7 10 19
    vertex 2 (deg=6): 1 3 4 5 11 20
    ```
+
+---
+
+## 6. グラフラプラシアン・固有値計算 (`laplacian_mod` / `run_laplacian`)
+
+LAPACK (`dsyev`) を用いて、エッジリストからグラフラプラシアン行列（$L = D - A$ または正規化 $L_{\mathrm{sym}} = I - D^{-1/2} A D^{-1/2}$）を構築し、全固有値（昇順）および任意で固有ベクトルを計算できます。
+
+### コンパイル
+```powershell
+# LAPACK + BLAS でコンパイル
+gfortran -O2 adjacency_list_mod.f90 laplacian_mod.f90 run_laplacian.f90 -o run_laplacian.exe -llapack -lblas
+
+# OpenBLAS (マルチスレッド高速版) でコンパイル
+gfortran -O2 adjacency_list_mod.f90 laplacian_mod.f90 run_laplacian.f90 -o run_laplacian.exe -lopenblas
+```
+
+### 実行例
+```powershell
+# 3D 立方格子のエッジリストから全固有値を計算して eigenvalues.txt に保存
+.\run_laplacian.exe edge_list.txt
+
+# 2D 平面格子のエッジリストから計算
+.\run_laplacian.exe edge_list_2D.txt --out eigenvalues_2D.txt
+
+# 対称正規化ラプラシアンの固有値を計算
+.\run_laplacian.exe edge_list.txt --normalized
+
+# 固有ベクトルも計算し、Fiedler ベクトル (最小非ゼロ固有値の固有ベクトル) を保存
+.\run_laplacian.exe edge_list.txt --fiedler-out fiedler.txt
+```
