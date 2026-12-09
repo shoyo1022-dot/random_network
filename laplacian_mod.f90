@@ -13,7 +13,7 @@ module laplacian_mod
   private
   public :: build_laplacian_matrix, build_laplacian_from_adj, &
             compute_laplacian_eigen, solve_laplacian_from_edges, &
-            write_eigenvalues, write_eigenvector
+            write_laplacian, write_eigenvalues, write_eigenvector
 
   interface
     subroutine dsyev(jobz, uplo, n, a, lda, w, work, lwork, info)
@@ -90,17 +90,17 @@ contains
   end subroutine build_laplacian_from_adj
 
   !-----------------------------------------------------------------------------
-  ! LAPACK dsyev で全固有値 (昇順) および任意で全固有ベクトルを計算
+  ! LAPACK dsyev で全固有値 (降順) および任意で全固有ベクトルを計算
   !-----------------------------------------------------------------------------
   subroutine compute_laplacian_eigen(L, eigvals, eigvecs)
     real(real64), intent(in) :: L(:, :)
     real(real64), allocatable, intent(out) :: eigvals(:)
     real(real64), allocatable, intent(out), optional :: eigvecs(:, :)
 
-    integer :: n, lwork, info
+    integer :: n, lwork, info, k
     character(len=1) :: jobz
-    real(real64) :: wquery(1)
-    real(real64), allocatable :: a(:, :), work(:)
+    real(real64) :: wquery(1), tmp_val
+    real(real64), allocatable :: a(:, :), work(:), tmp_vec(:)
 
     n = size(L, 1)
     if (size(L, 2) /= n .or. n < 1) stop 'compute_laplacian_eigen: L must be a non-empty square matrix'
@@ -118,7 +118,22 @@ contains
     call dsyev(jobz, 'U', n, a, n, eigvals, work, lwork, info)
     if (info /= 0) stop 'compute_laplacian_eigen: dsyev failed to converge'
 
-    if (present(eigvecs)) call move_alloc(a, eigvecs)
+    ! dsyev は昇順で返すため降順 (eigvals(1) >= ... >= eigvals(n)) に反転
+    if (present(eigvecs)) allocate(tmp_vec(n))
+    do k = 1, n / 2
+      tmp_val = eigvals(k)
+      eigvals(k) = eigvals(n - k + 1)
+      eigvals(n - k + 1) = tmp_val
+      if (present(eigvecs)) then
+        tmp_vec = a(:, k)
+        a(:, k) = a(:, n - k + 1)
+        a(:, n - k + 1) = tmp_vec
+      end if
+    end do
+    if (present(eigvecs)) then
+      call move_alloc(a, eigvecs)
+      deallocate(tmp_vec)
+    end if
     deallocate(work)
   end subroutine compute_laplacian_eigen
 
@@ -142,8 +157,34 @@ contains
   end subroutine solve_laplacian_from_edges
 
   !-----------------------------------------------------------------------------
-  ! 固有値・固有ベクトルのファイル書き出し
+  ! グラフラプラシアン行列・固有値・固有ベクトルのファイル書き出し
+  !   write_laplacian: V x V 行列 (1行に1行分を空白区切りで出力)
+  !     全要素が整数 (組合せラプラシアン) なら整数形式、小数が含まれれば実数形式で出力
   !-----------------------------------------------------------------------------
+  subroutine write_laplacian(filename, L)
+    character(len=*), intent(in) :: filename
+    real(real64), intent(in) :: L(:, :)
+    integer :: unit, ios, i, n
+    logical :: is_int
+
+    open(newunit=unit, file=filename, status='replace', action='write', iostat=ios)
+    if (ios /= 0) stop 'write_laplacian: ファイルを作成できません'
+
+    n = size(L, 1)
+    is_int = all(abs(L - real(nint(L), real64)) < 1.0e-12_real64)
+
+    if (is_int) then
+      do i = 1, n
+        write(unit, '(*(i0,:,1x))') nint(L(i, :))
+      end do
+    else
+      do i = 1, n
+        write(unit, '(*(es22.14e3,:,1x))') L(i, :)
+      end do
+    end if
+    close(unit)
+  end subroutine write_laplacian
+
   subroutine write_eigenvalues(filename, eigvals)
     character(len=*), intent(in) :: filename
     real(real64), intent(in) :: eigvals(:)

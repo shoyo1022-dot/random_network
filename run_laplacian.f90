@@ -17,12 +17,12 @@ program run_laplacian
   use iso_fortran_env,    only: int64, real64
   use adjacency_list_mod, only: read_edge_list
   use laplacian_mod,      only: build_laplacian_matrix, compute_laplacian_eigen, &
-                                write_eigenvalues, write_eigenvector
+                                write_laplacian, write_eigenvalues, write_eigenvector
   implicit none
 
   real(real64), parameter :: ZERO_TOL = 1.0e-10_real64
 
-  character(len=256) :: in_file, out_file, fiedler_file, arg, val
+  character(len=256) :: in_file, out_file, lap_file, fiedler_file, arg, val
   integer :: nargs, i, ios, V, V_req, E, k, n_zero, fiedler_idx, n_show
   integer(int64) :: t0, t1, t2, clk_rate
   integer, allocatable :: edge_list(:, :)
@@ -32,6 +32,7 @@ program run_laplacian
 
   in_file      = 'edge_list.txt'
   out_file     = 'eigenvalues.txt'
+  lap_file     = 'laplacian.txt'
   fiedler_file = ''
   V_req        = -1
   use_norm     = .false.
@@ -59,6 +60,8 @@ program run_laplacian
       calc_vecs = .true.
     case ('--out')
       call require_arg(i, nargs, '--out', out_file)
+    case ('--lap-out')
+      call require_arg(i, nargs, '--lap-out', lap_file)
     case ('--fiedler-out')
       call require_arg(i, nargs, '--fiedler-out', fiedler_file)
       calc_vecs = .true.
@@ -103,7 +106,7 @@ program run_laplacian
   n_zero = 0
   fiedler_idx = 0
   lambda2 = 0.0_real64
-  do k = 1, V
+  do k = V, 1, -1
     if (abs(eigvals(k)) < ZERO_TOL) then
       n_zero = n_zero + 1
     else if (fiedler_idx == 0) then
@@ -121,10 +124,10 @@ program run_laplacian
   write(*, '(a,i0,a,es12.4)') 'zero eigenvalues (components)=', n_zero, &
     '  trace_err=|sum(lambda)-Tr(L)|=', abs(sum_eigs - trace_L)
   if (fiedler_idx > 0) then
-    write(*, '(a,f0.8,a,f0.8)') 'lambda_min_nonzero (lambda2)=', lambda2, &
-      '  lambda_max=', eigvals(V)
+    write(*, '(a,f0.8,a,f0.8)') 'lambda_max=', eigvals(1), &
+      '  lambda_min_nonzero (lambda2)=', lambda2
   else
-    write(*, '(a,f0.8)') 'all eigenvalues are zero. lambda_max=', eigvals(V)
+    write(*, '(a,f0.8)') 'all eigenvalues are zero. lambda_max=', eigvals(1)
   end if
 
   if (calc_vecs .and. fiedler_idx > 0) then
@@ -138,16 +141,21 @@ program run_laplacian
   write(*, '(a,f0.4,a,f0.4,a)') 'time: build_L=', t_build, ' s,  eigen=', t_eig, ' s'
 
   n_show = min(V, 10)
-  write(*, '(a,i0,a)') '--- smallest ', n_show, ' eigenvalues ---'
+  write(*, '(a,i0,a)') '--- largest ', n_show, ' eigenvalues ---'
   do k = 1, n_show
     write(*, '(a,i4,a,f14.8)') '  mode ', k, ' : ', eigvals(k)
   end do
 
   if (V > n_show) then
-    write(*, '(a)') '--- largest 5 eigenvalues ---'
+    write(*, '(a)') '--- smallest 5 eigenvalues ---'
     do k = max(n_show + 1, V - 4), V
       write(*, '(a,i4,a,f14.8)') '  mode ', k, ' : ', eigvals(k)
     end do
+  end if
+
+  if (trim(lap_file) /= 'none' .and. trim(lap_file) /= '-') then
+    call write_laplacian(trim(lap_file), L)
+    write(*, '(a,a)') 'saved laplacian: ', trim(lap_file)
   end if
 
   if (trim(out_file) /= 'none' .and. trim(out_file) /= '-') then
@@ -185,6 +193,7 @@ contains
     write(*, '(a)') '  --V <int>             Number of vertices (optional, useful if isolated vertices exist)'
     write(*, '(a)') '  --normalized          Use symmetric normalized Laplacian I - D^(-1/2) A D^(-1/2)'
     write(*, '(a)') '  --eigvecs             Also compute eigenvectors (for residual check / Fiedler vector)'
+    write(*, '(a)') '  --lap-out <file|none> Save Laplacian matrix to file (default: laplacian.txt)'
     write(*, '(a)') '  --out <file|none>     Save eigenvalues to file (default: eigenvalues.txt)'
     write(*, '(a)') '  --fiedler-out <file>  Save smallest non-zero eigenvector (Fiedler vector) to file'
   end subroutine print_usage

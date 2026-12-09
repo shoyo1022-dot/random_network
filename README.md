@@ -159,7 +159,7 @@ Remove-Item *.o, *.mod, run_random.exe -ErrorAction SilentlyContinue
 
 ## 6. グラフラプラシアン・固有値計算 (`laplacian_mod` / `run_laplacian`)
 
-LAPACK (`dsyev`) を用いて、エッジリストからグラフラプラシアン行列（$L = D - A$ または正規化 $L_{\mathrm{sym}} = I - D^{-1/2} A D^{-1/2}$）を構築し、全固有値（昇順）および任意で固有ベクトルを計算できます。
+LAPACK (`dsyev`) を用いて、エッジリストからグラフラプラシアン行列（$L = D - A$ または正規化 $L_{\mathrm{sym}} = I - D^{-1/2} A D^{-1/2}$）を構築し、全固有値（降順）および任意で固有ベクトルを計算できます。
 
 ### コンパイル
 ```powershell
@@ -170,17 +170,56 @@ gfortran -O2 adjacency_list_mod.f90 laplacian_mod.f90 run_laplacian.f90 -o run_l
 gfortran -O2 adjacency_list_mod.f90 laplacian_mod.f90 run_laplacian.f90 -o run_laplacian.exe -lopenblas
 ```
 
+### オプション一覧
+
+```powershell
+.\run_laplacian.exe [edge_file] [オプション...]
+```
+
+| オプション | 意味 | 既定値 |
+|---|---|---|
+| `[edge_file]` / `--in <ファイル名>` | 入力するエッジリストファイル | `edge_list.txt` |
+| `--V <整数>` | 頂点数（孤立頂点がありエッジリストの最大頂点番号より大きい場合に指定） | エッジリストの最大頂点番号 |
+| `--normalized` | 対称正規化ラプラシアン $I - D^{-1/2} A D^{-1/2}$ を使用 | 通常の $L = D - A$ |
+| `--eigvecs` | 固有ベクトルも計算し、最小非ゼロ固有値の残差を検証 | 固有値のみ計算 |
+| `--lap-out <ファイル名\|none>` | グラフラプラシアン行列の保存先（`none` で保存しない） | `laplacian.txt` |
+| `--out <ファイル名\|none>` | 固有値（降順）の保存先（`none` で保存しない） | `eigenvalues.txt` |
+| `--fiedler-out <ファイル名>` | Fiedler ベクトル（最小非ゼロ固有値の固有ベクトル）の保存先 | 保存しない |
+
 ### 実行例
 ```powershell
-# 3D 立方格子のエッジリストから全固有値を計算して eigenvalues.txt に保存
+# 3D エッジリストからグラフラプラシアン (laplacian.txt) と全固有値 (eigenvalues.txt) を出力
 .\run_laplacian.exe edge_list.txt
 
-# 2D 平面格子のエッジリストから計算
-.\run_laplacian.exe edge_list_2D.txt --out eigenvalues_2D.txt
+# 2D エッジリストからファイル名を指定して出力
+.\run_laplacian.exe edge_list_2D.txt --lap-out laplacian_2D.txt --out eigenvalues_2D.txt
 
-# 対称正規化ラプラシアンの固有値を計算
-.\run_laplacian.exe edge_list.txt --normalized
+# 対称正規化ラプラシアンで計算 (ラプラシアン出力不要なら --lap-out none)
+.\run_laplacian.exe edge_list.txt --normalized --lap-out none
 
 # 固有ベクトルも計算し、Fiedler ベクトル (最小非ゼロ固有値の固有ベクトル) を保存
 .\run_laplacian.exe edge_list.txt --fiedler-out fiedler.txt
 ```
+
+### 出力ファイル形式
+
+1. **`laplacian.txt`（グラフラプラシアン行列）**
+   - $V \times V$ 行列を 1 行につき 1 行分、空白区切りで出力（計 `V` 行）。
+   - 通常の組合せラプラシアン（$L = D - A$）では**整数形式**、`--normalized` 時は**実数形式**で自動出力します。
+   - Mathematica では `Import["laplacian.txt", "Table"]`、Python では `np.loadtxt("laplacian.txt")` で読み込めます。
+   ```text
+   4 0 0 0 0 -1 -1 ...
+   0 3 0 0 0 0 0 -1 ...
+   ```
+
+2. **`eigenvalues.txt`（固有値一覧・降順）**
+   - 1 行に `モード番号 固有値` の形式で、大きい順（`mode 1` = 最大固有値、`mode V` = ゼロ固有値）に出力（計 `V` 行）。
+   ```text
+   1  1.0093469321658315E+001
+   2  1.0079005324041764E+001
+   ...
+   1000 -9.7699626200400878E-015
+   ```
+
+3. **Fiedler ベクトル（`--fiedler-out` 指定時）**
+   - 1 行に `頂点番号 成分値` の形式で出力（計 `V` 行）。
